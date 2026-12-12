@@ -1,3 +1,4 @@
+import glob
 import os
 import sys
 from typing import List, Tuple, Any, Dict
@@ -21,7 +22,19 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 # ===================== 1. 基础配置 =====================
 
 BASE_MODEL_PATH = "./qwen3-vl-4b-instruct"      # 你的基础模型路径
-LORA_CHECKPOINT = "output/Qwen3-VL-4Blora/checkpoint-310"
+
+
+def _resolve_lora_checkpoint(root: str) -> str:
+    """优先加载最终 adapter，其次选择编号最大的 checkpoint。"""
+    if os.path.isfile(os.path.join(root, "adapter_config.json")):
+        return root
+    checkpoints = glob.glob(os.path.join(root, "checkpoint-*"))
+    if checkpoints:
+        return sorted(checkpoints, key=lambda p: int(p.rsplit("-", 1)[-1]))[-1]
+    return root
+
+
+LORA_CHECKPOINT = _resolve_lora_checkpoint("output/Qwen3-VL-4Blora")
 RAG_DIR = "rag_data"
 USE_4BIT = True
 

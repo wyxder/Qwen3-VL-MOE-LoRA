@@ -171,7 +171,7 @@ config = LoraConfig(
     # 新增视觉编码器和交叉注意力层（Qwen3-VL特有模块）
     target_modules=[
         # 文本模块
-        "q_proj", "k_proj", "v_proj", "o_proj"
+        "q_proj", "k_proj", "v_proj", "o_proj",
         # 视觉模块
         "visual_q_proj", "visual_k_proj"],
     inference_mode=False,
@@ -210,9 +210,9 @@ swanlab_callback = SwanLabCallback(
         "github": "https://github.com/datawhalechina/self-llm",
         "prompt": "COCO Yes: ",
         "train_data_number": len(train_data),
-        "lora_rank": 64,
+        "lora_rank": 8,
         "lora_alpha": 16,
-        "lora_dropout": 0.1,
+        "lora_dropout": 0.05,
     },
 )
 
@@ -227,27 +227,20 @@ trainer = Trainer(
 
 # 开启模型训练
 trainer.train()
+# 保存最终 adapter 到 output 根目录（trainer 默认只保留 checkpoint-*）
+trainer.save_model("./output/Qwen3-VL-4Blora")
 
 # ====================测试模式===================
-# 配置测试参数
-# 配置测试参数（与训练时的LoRA配置完全一致）
-val_config = LoraConfig(
-    task_type=TaskType.CAUSAL_LM,
-    # 必须包含训练时新增的视觉模块，与训练配置完全一致
-    target_modules=[
-        # 文本模块
-        "q_proj", "k_proj", "v_proj", "o_proj",
-        # 视觉模块（与训练时的target_modules保持一致）
-        "visual_q_proj", "visual_k_proj"],
-    inference_mode=True,  # 验证/推理模式（关闭梯度计算）
-    r=8,  # 与训练时的r保持一致（必须相同）
-    lora_alpha=16,  # 与训练时保持一致
-    lora_dropout=0.05,  # 与训练时保持一致
-    bias="none",
-)
+# 获取测试模型：自动定位最新 checkpoint，避免硬编码编号
+import glob
 
-# 获取测试模型
-val_peft_model = PeftModel.from_pretrained(model, model_id="./output/Qwen3-VL-4Blora/checkpoint-62", config=val_config)
+checkpoint_dirs = sorted(
+    glob.glob("./output/Qwen3-VL-4Blora/checkpoint-*"),
+    key=lambda p: int(p.rsplit("-", 1)[-1]),
+)
+latest_checkpoint = checkpoint_dirs[-1] if checkpoint_dirs else "./output/Qwen3-VL-4Blora"
+print(f"加载 LoRA checkpoint: {latest_checkpoint}")
+val_peft_model = PeftModel.from_pretrained(model, latest_checkpoint)
 
 # 读取测试数据
 with open("data_vl_test.json", "r") as f:

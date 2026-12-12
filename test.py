@@ -20,8 +20,22 @@ model = AutoModelForImageTextToText.from_pretrained(
     trust_remote_code=True
 )
 
-# 2. 加载LoRA微调权重（替换为你的实际checkpoint路径，如最新的checkpoint-310）
-lora_checkpoint = "output/Qwen3-VL-4Blora/checkpoint-310"  
+# 2. 加载 LoRA 微调权重：优先最终 adapter，其次编号最大的 checkpoint（不再硬编码编号）
+import glob
+import os
+
+
+def _resolve_lora_checkpoint(root: str = "output/Qwen3-VL-4Blora") -> str:
+    if os.path.isfile(os.path.join(root, "adapter_config.json")):
+        return root
+    checkpoints = glob.glob(os.path.join(root, "checkpoint-*"))
+    if not checkpoints:
+        raise FileNotFoundError(f"未找到 LoRA 权重：{root}")
+    return sorted(checkpoints, key=lambda p: int(p.rsplit("-", 1)[-1]))[-1]
+
+
+lora_checkpoint = _resolve_lora_checkpoint()
+print(f"加载 LoRA checkpoint: {lora_checkpoint}")
 model = PeftModel.from_pretrained(model, lora_checkpoint)
 model = model.to(model.device)  # 确保模型在GPU上
 
@@ -39,9 +53,9 @@ messages = [
         "content": [
             {
                 "type": "image",
-                "image": "https://qianwen-res.oss-cn-beijing.aliyuncs.com/Qwen-VL/assets/demo.jpeg",  # 示例图片
+                "image": "coco_2014_caption/318556.jpg",  # 本地 COCO 示例图片
             },
-            {"type": "text", "text": "用中文描述这张图片"}  # 你的问题
+            {"type": "text", "text": "用中文详细描述这张图片"}  # 你的问题
         ],
     }
 ]

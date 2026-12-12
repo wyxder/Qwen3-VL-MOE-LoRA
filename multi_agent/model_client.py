@@ -10,6 +10,7 @@
     text = client.generate("用中文描述这张图片", image_inputs=["demo.jpg"]) 
 """
 
+import glob
 import os
 import threading
 from typing import Iterable, List, Optional
@@ -33,7 +34,7 @@ class LocalMultimodalModel:
     def __init__(
         self,
         model_root: str = "../qwen3-vl-4b-instruct",
-        lora_checkpoint: str = "../output/Qwen3-VL-4Blora/checkpoint-310",
+        lora_checkpoint: str = "../output/Qwen3-VL-4Blora",
         load_in_4bit: bool = True,
     ) -> None:
         # 保存模型根目录与 LoRA 权重路径（与 test.py 保持同级/同配置）
@@ -64,6 +65,18 @@ class LocalMultimodalModel:
         )
         return processor
 
+    @staticmethod
+    def _resolve_lora_checkpoint(root: str) -> Optional[str]:
+        """优先使用最终 adapter，其次选择编号最大的 checkpoint。"""
+        if not root:
+            return None
+        if os.path.isfile(os.path.join(root, "adapter_config.json")):
+            return root
+        checkpoints = glob.glob(os.path.join(root, "checkpoint-*"))
+        if not checkpoints:
+            return None
+        return sorted(checkpoints, key=lambda p: int(p.rsplit("-", 1)[-1]))[-1]
+
     def _build_model(self) -> AutoModelForImageTextToText:
         quant_config = None
         if self._load_in_4bit:
@@ -83,8 +96,13 @@ class LocalMultimodalModel:
             dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
             trust_remote_code=True,
         )
-        # 叠加 LoRA 微调权重（PeftModel 封装）
-        model = PeftModel.from_pretrained(model, self._lora_checkpoint)
+        # 叠加 LoRA 微调权重（自动定位最终 adapter / 最新 checkpoint）
+        resolved_checkpoint = self._resolve_lora_checkpoint(self._lora_checkpoint)
+        if resolved_checkpoint:
+            print(f"[model_client] 加载 LoRA: {resolved_checkpoint}")
+            model = PeftModel.from_pretrained(model, resolved_checkpoint)
+        else:
+            print(f"[model_client] 未找到 LoRA 权重（{self._lora_checkpoint}），使用基座模型")
         model = model.to(self._device)
         model.eval()
         return model

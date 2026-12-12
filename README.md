@@ -170,6 +170,29 @@ flowchart LR
 | 样本吞吐 | 0.438 samples/s | 0.318 samples/s | 0.464 samples/s |
 | 梯度范数区间 | 1.65–3.82 | 1.57–4.06 | 0.57–2.83 |
 
+#### 🧭 四种微调方案的具体操作
+
+四个脚本共用同一套数据与训练流程：
+
+1. **加载**：`BitsAndBytesConfig(load_in_4bit=True, nf4, 双量化, compute fp16)` + `device_map="auto"` 加载本地基座，`enable_input_require_grads()` 打通梯度；MoT-LoRA / MoE-LoRA / IA3 另设 `use_cache=False` 并启用梯度检查点。
+2. **数据**：读 `data_vl.json`，前 N-4 条训练、末 4 条测试；`process_func` 统一 280×280 图像、8192 截断，输入段 label 置 `-100`，只对 caption 计算损失。
+3. **训练**：`Trainer` + `DataCollatorForSeq2Seq`，超参统一为 batch=1 / 梯度累积=8 / 5 epochs / lr=1e-4 / fp16 / `save_steps=100`。
+4. **验证**：加载 checkpoint 对末 4 条逐张生成 caption，`swanlab.log` 记录预测图后 `swanlab.finish()`。
+
+| 方案 | 脚本 | 适配层定义与注入 | 目标模块（文本 + 视觉） | 关键超参 | checkpoint 加载 |
+| --- | --- | --- | --- | --- | --- |
+| LoRA | `lora.py` | 直接用 PEFT `LoraConfig` + `get_peft_model` | `q/k/v/o_proj` + `visual_q/k_proj`（6 个） | `r=8`、`lora_alpha=16`、`lora_dropout=0.05`、`bias="none"`；可训练 5,898,240（≈0.133%） | 固定 `checkpoint-62` |
+| MoT-LoRA | `MotLoRA.py` | 自定义 `MotLoraConfig(LoraConfig)`、`MotLoraLayer(LoraLayer)`，`config.adapter_layer = MotLoraLayer` 后 `get_peft_model` | 同上 6 个 | 继承 LoRA 超参，另加 `mix_kernel_size=3`、`mix_dropout=0.05` | `glob` 取最新 |
+| MoE-LoRA | `MoeLORA.py` | 自定义 `MOELoraConfig(LoraConfig)`、`MOELoraLayer(LoraLayer)`，同样经 `adapter_layer` 注入 | 同上 6 个 | `r=8`、`lora_alpha=16`、`num_experts=2`、`gate_dropout=0.1`、`expert_capacity=1`；可训练 10,298,240（≈0.245%） | `glob` 取最新 |
+| IA3 Adapter | `AdapterTuning.py` | 直接用 PEFT `IA3Config` + `get_peft_model`，无自定义层 | 文本与视觉各 7 个：`q/k/v/o/up/down/gate_proj` 及 `visual_*`；`feedforward_modules` 指定 6 个 FFN 模块 | 缩放向量式适配；可训练 7,340,928（≈0.165%） | `glob` 取最新，推理置 `use_cache=True` |
+
+落到代码实现上的差异：
+
+- **LoRA**：`target_modules` 中 `"o_proj"` 后必须补逗号，否则与 `visual_q_proj` 隐式拼接成非法模块名。
+- **MoT-LoRA**：`MotLoraLayer.forward` 在 `delta = B(dropout(A(x))) * scaling` 之外，再对 delta 做 `Conv1d(k=3, padding=1)` 的 token 混合；3D 输入先 `permute` 成 `(batch, hidden, seq)`，输出 `base + delta + mixed`。A 用 kaiming 初始化，B 与卷积核零初始化，保证起步等价原模型。
+- **MoE-LoRA**：每层建 2 组 LoRA 专家，`gate = Linear(hidden, 2)` → `softmax` → `gate_dropout` → `topk(k=1)` 选路，按掩码汇总被激活专家的输出，`base + expert_out * scaling`。
+- **IA3 Adapter**：不新增低秩矩阵，只学习 rescale 向量；`feedforward_modules` 中的模块按 FFN 方式缩放，其余 `q/k/v/o` 按注意力方式缩放。
+
 ### 🧠 多智能体协作流程
 
 ```mermaid
